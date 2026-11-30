@@ -50,14 +50,18 @@ The integration uses a fixed polling interval of **1 second**. The polling inter
 
 ## Installation
 
-### HACS
+### Home Assistant Marketplace (2026.11 and later)
 
-1. Install **Elsner WS1000** from HACS.
+1. Open **Settings → Marketplace** and search for **Elsner WS1000**.
+2. Select **Install** and follow any restart prompt.
+3. When setup opens, enter the IP address or hostname of the WS1000. If it does not open automatically, go to **Settings → Devices & services → Add integration → Elsner WS1000**.
+
+### HACS (older Home Assistant versions)
+
+1. In HACS, search the default catalog for **Elsner WS1000** and download it. No custom repository is needed.
 2. Restart Home Assistant.
 3. Open **Settings → Devices & services → Add integration → Elsner WS1000**.
 4. Enter the IP address or hostname of the WS1000.
-
-Until the repository is included in the HACS default catalog, add this GitHub repository to HACS as a **Custom repository** with category **Integration**.
 
 ### Manual installation
 
