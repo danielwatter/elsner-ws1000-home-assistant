@@ -9,6 +9,23 @@ from .const import (
 
 CONNECT_TIMEOUT = 5.0
 SOCKET_TIMEOUT = 2.0
+CONFIG_REPLY_HEADER = bytes.fromhex("05 02 01")
+STATUS_REPLY_HEADER = bytes.fromhex("09 01 15")
+WIRED_DRIVE_KINDS = {
+    2010: "window",
+    2011: "awning",
+    2012: "blind",
+    2013: "shutter",
+}
+RF_DRIVE_KINDS = {
+    3202: "awning",
+    3203: "window",
+    3206: "shutter",
+    3207: "blind",
+}
+WIRED_OUTPUT_SUBTYPES = {1011, 1014}
+RF_OUTPUT_SUBTYPES = {3110, 3111}
+UNSUPPORTED_SUBTYPES = {3201, 3221, 3270, 3271}
 
 
 @dataclass(frozen=True)
@@ -16,12 +33,20 @@ class WS1000Drive:
     object_id: int
     name: str
     kind: str
+    wireless: bool = False
 
 
 @dataclass(frozen=True)
 class WS1000Group:
     object_id: int
     name: str
+
+
+@dataclass(frozen=True)
+class WS1000Output:
+    object_id: int
+    name: str
+    wireless: bool = False
 
 
 class WS1000Error(Exception):
@@ -114,12 +139,15 @@ class WS1000Client:
             return "blind"
         return "window"
 
-    def discover_topology(self) -> tuple[list[WS1000Drive], list[WS1000Group]]:
-        """Read config once and return physical actuators plus user groups."""
+    def discover_topology(
+        self,
+    ) -> tuple[list[WS1000Drive], list[WS1000Group], list[WS1000Output]]:
+        """Read config once and return drives, groups and binary outputs."""
         frames = self._read_config_frames()
 
         drives: dict[int, WS1000Drive] = {}
         groups: dict[int, WS1000Group] = {}
+        outputs: dict[int, WS1000Output] = {}
 
         for frame in frames:
             if len(frame) < 570:
@@ -130,26 +158,35 @@ class WS1000Client:
             if not name:
                 continue
 
-            if 100 <= oid <= 107:
-                drives[oid] = WS1000Drive(
-                    oid,
-                    name,
-                    self._decode_drive_kind(frame),
-                )
-                continue
-
-            # The WS1000 UI exposes 20 user group slots. On the wire these
-            # are object IDs 0..19. Internal alarm/security objects (70..76)
-            # are intentionally excluded.
             if 0 <= oid < 20:
                 groups[oid] = WS1000Group(oid, name)
+                continue
+            if 70 <= oid <= 76:
+                continue
 
-        if not drives:
-            raise WS1000Error("No physical drives found in WS1000 configuration")
+            subtype = 0
+            if frame[21:24] == CONFIG_REPLY_HEADER:
+                subtype = int.from_bytes(frame[45:49], "big")
+
+            if subtype in WIRED_OUTPUT_SUBTYPES or subtype in RF_OUTPUT_SUBTYPES:
+                outputs[oid] = WS1000Output(oid, name, wireless=subtype in RF_OUTPUT_SUBTYPES)
+                continue
+            if subtype in UNSUPPORTED_SUBTYPES:
+                continue
+
+            kind = RF_DRIVE_KINDS.get(subtype) or WIRED_DRIVE_KINDS.get(subtype)
+            if kind is None and 100 <= oid <= 107:
+                kind = self._decode_drive_kind(frame)
+            if kind is not None:
+                drives[oid] = WS1000Drive(oid, name, kind, wireless=subtype in RF_DRIVE_KINDS)
+
+        if not drives and not outputs:
+            raise WS1000Error("No supported actuators found in WS1000 configuration")
 
         return (
             sorted(drives.values(), key=lambda drive: drive.object_id),
             sorted(groups.values(), key=lambda group: group.object_id),
+            sorted(outputs.values(), key=lambda output: output.object_id),
         )
 
     def _status_request(self, object_id: int) -> bytes:
@@ -167,7 +204,9 @@ class WS1000Client:
             return None
         return value if 0 <= value <= 100 else None
 
-    def read_status(self, object_id: int) -> dict:
+    def _read_status_frame(
+        self, object_id: int, minimum_length: int, *, wireless: bool
+    ) -> bytes:
         sock = None
         try:
             sock = self._connect()
@@ -175,81 +214,92 @@ class WS1000Client:
             for _ in range(8):
                 frame = self._recv_frame(sock)
                 if (
-                    len(frame) >= 110
-                    and frame[20] == (object_id & 0xFF)
-                    and frame[21:24] == bytes.fromhex("09 01 15")
+                    len(frame) >= minimum_length
+                    and int.from_bytes(frame[19:21], "big") == object_id
+                    and frame[21:24] == STATUS_REPLY_HEADER
                 ):
-                    mode_raw = frame[25]
-                    lock_raw = frame[58]
-                    return {
-                        "mode": "manual" if mode_raw == 0 else "auto" if mode_raw == 2 else "unknown",
-                        "autolock": lock_raw == 2,
-                        "position": self._pos(frame[81]),
-                        "tilt": self._pos(frame[82]),
-                        "target_position": self._pos(frame[108]),
-                        "target_tilt": self._pos(frame[109]),
-                        "moving": frame[81] == 0xFE,
-                        "raw_status": frame[107],
-
-                        # GUI_DF state values confirmed by Elsner:
-                        #   0 = DISABLED
-                        #   1 = VISIBLE
-                        #   2 = HIGHLIGHTED
-                        #   3 = ALARM
-                        #
-                        # Alarms are therefore active only for value 3.
-                        "rain_alarm": frame[26] == 3,
-                        "wind_alarm": frame[27] == 3,
-                        "frost_alarm": frame[28] == 3,
-                        "rain_alarm_raw": frame[26],
-                        "wind_alarm_raw": frame[27],
-                        "frost_alarm_raw": frame[28],
-                        "gui_df": {
-                            "automatic_mode": frame[25],
-                            "rain_alarm": frame[26],
-                            "wind_alarm": frame[27],
-                            "frost_alarm": frame[28],
-                            "smoke_alarm": frame[29],
-                            "motion_alarm": frame[30],
-                            "automatic_delay": frame[31],
-                            "wind_direction": frame[32],
-                            "wind_gap": frame[33],
-                            "air_condition": frame[34],
-                            "fresh_air": frame[35],
-                            "outdoor_temp": frame[36],
-                            "indoor_temp": frame[37],
-                            "indoor_co2": frame[38],
-                            "indoor_rh": frame[39],
-                            "opening_time": frame[40],
-                            "keep_close_time": frame[41],
-                            "sun": frame[42],
-                            "cloud": frame[43],
-                            "sun_cloud_wait": frame[44],
-                            "night": frame[45],
-                            "solar_position": frame[46],
-                            "driving_limit": frame[47],
-                            "night_cooling": frame[48],
-                            "safety": frame[49],
-                            "sensor_error": frame[50],
-                            "clock_timer": frame[51],
-                            "outdoor_temp_block_hot": frame[52],
-                            "outdoor_temp_block_cold": frame[53],
-                            "indoor_temp_block_cold": frame[54],
-                            "recirculation_heat_gain": frame[55],
-                            "recirculation_condensation_reduction": frame[56],
-                            "emergency_mode": frame[57],
-                            "automatic_lock": frame[58],
-                            "actuator_lock_info": frame[59],
-                            "air_quality_block": frame[60],
-                            "hcl_start_stop": frame[61],
-                            "fancoil_auto": frame[62],
-                            "reference_run": frame[63],
-                        },
-                    }
+                    # The controller can answer even when radio reception has timed out.
+                    if wireless and frame[80] == 0xFF:
+                        raise WS1000Error(f"Radio timeout for object {object_id}")
+                    return frame
         finally:
             self._close(sock)
         raise WS1000Error(f"No status response for object {object_id}")
 
+    def read_output_state(self, object_id: int, *, wireless: bool = False) -> bool | None:
+        """Read a binary output state from the raw position field."""
+        value = self._read_status_frame(object_id, minimum_length=83, wireless=wireless)[81]
+        return None if value == 0xFF else value != 0
+
+    def read_status(self, object_id: int, *, wireless: bool = False) -> dict:
+        frame = self._read_status_frame(object_id, minimum_length=110, wireless=wireless)
+        mode_raw = frame[25]
+        lock_raw = frame[58]
+        return {
+            "mode": "manual" if mode_raw == 0 else "auto" if mode_raw == 2 else "unknown",
+            "autolock": lock_raw == 2,
+            "position": self._pos(frame[81]),
+            "tilt": self._pos(frame[82]),
+            "target_position": self._pos(frame[108]),
+            "target_tilt": self._pos(frame[109]),
+            "moving": frame[81] == 0xFE,
+            "raw_status": frame[107],
+
+            # GUI_DF state values confirmed by Elsner:
+            #   0 = DISABLED
+            #   1 = VISIBLE
+            #   2 = HIGHLIGHTED
+            #   3 = ALARM
+            #
+            # Alarms are therefore active only for value 3.
+            "rain_alarm": frame[26] == 3,
+            "wind_alarm": frame[27] == 3,
+            "frost_alarm": frame[28] == 3,
+            "rain_alarm_raw": frame[26],
+            "wind_alarm_raw": frame[27],
+            "frost_alarm_raw": frame[28],
+            "gui_df": {
+                "automatic_mode": frame[25],
+                "rain_alarm": frame[26],
+                "wind_alarm": frame[27],
+                "frost_alarm": frame[28],
+                "smoke_alarm": frame[29],
+                "motion_alarm": frame[30],
+                "automatic_delay": frame[31],
+                "wind_direction": frame[32],
+                "wind_gap": frame[33],
+                "air_condition": frame[34],
+                "fresh_air": frame[35],
+                "outdoor_temp": frame[36],
+                "indoor_temp": frame[37],
+                "indoor_co2": frame[38],
+                "indoor_rh": frame[39],
+                "opening_time": frame[40],
+                "keep_close_time": frame[41],
+                "sun": frame[42],
+                "cloud": frame[43],
+                "sun_cloud_wait": frame[44],
+                "night": frame[45],
+                "solar_position": frame[46],
+                "driving_limit": frame[47],
+                "night_cooling": frame[48],
+                "safety": frame[49],
+                "sensor_error": frame[50],
+                "clock_timer": frame[51],
+                "outdoor_temp_block_hot": frame[52],
+                "outdoor_temp_block_cold": frame[53],
+                "indoor_temp_block_cold": frame[54],
+                "recirculation_heat_gain": frame[55],
+                "recirculation_condensation_reduction": frame[56],
+                "emergency_mode": frame[57],
+                "automatic_lock": frame[58],
+                "actuator_lock_info": frame[59],
+                "air_quality_block": frame[60],
+                "hcl_start_stop": frame[61],
+                "fancoil_auto": frame[62],
+                "reference_run": frame[63],
+            },
+        }
 
     @staticmethod
     def _u16le(frame: bytes, pos: int) -> int:

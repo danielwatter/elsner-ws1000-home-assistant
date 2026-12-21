@@ -2,7 +2,7 @@ from dataclasses import dataclass
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
 
-from .entity import WS1000Entity, drive_device_info
+from .entity import WS1000DriveEntity, WS1000Entity
 
 
 @dataclass(frozen=True)
@@ -60,26 +60,21 @@ class WS1000WeatherBinarySensor(WS1000Entity, BinarySensorEntity):
         return bool(self.coordinator.data["weather"].get(self.desc.key))
 
 
-class WS1000DriveAlarmBinarySensor(WS1000Entity, BinarySensorEntity):
+class WS1000DriveAlarmBinarySensor(WS1000DriveEntity, BinarySensorEntity):
     """Alarm/protection state belonging to one physical WS1000 actuator."""
 
     def __init__(self, coordinator, entry, drive, desc):
         super().__init__(
             coordinator,
             entry,
+            drive,
             f"binary_{drive.object_id}_{desc.key}",
         )
-        self.drive = drive
         self.desc = desc
         self._attr_translation_key = desc.translation_key
         self._attr_device_class = desc.device_class
         self._attr_icon = desc.icon
 
     @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
-
-    @property
     def is_on(self):
-        status = self.coordinator.data["drives"].get(self.drive.object_id, {})
-        return bool(status.get(self.desc.key))
+        return self.drive_status.get(self.desc.key)

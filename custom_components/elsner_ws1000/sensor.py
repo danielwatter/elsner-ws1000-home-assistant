@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import UnitOfRatio, UnitOfTemperature
 
-from .entity import WS1000Entity, drive_device_info
+from .entity import WS1000DriveEntity, WS1000Entity
 from .labels import GUI_STATE_ALARM, GUI_STATE_ACTIVE, GUI_STATE_BY_RAW, GUI_STATE_DISABLED, GUI_STATE_VISIBLE
 
 
@@ -151,43 +151,33 @@ class WS1000CombinedWindSensor(WS1000Entity, SensorEntity):
         return f"{ms:.1f} m/s | {kmh:.2f} km/h"
 
 
-class WS1000DrivePositionSensor(WS1000Entity, SensorEntity):
+class WS1000DrivePositionSensor(WS1000DriveEntity, SensorEntity):
     _attr_translation_key = "position"
     _attr_native_unit_of_measurement = UnitOfRatio.PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, f"position_{drive.object_id}")
-        self.drive = drive
-
-    @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+        super().__init__(coordinator, entry, drive, f"position_{drive.object_id}")
 
     @property
     def native_value(self):
-        return self.coordinator.data["drives"][self.drive.object_id].get("position")
+        return self.drive_status.get("position")
 
 
-class WS1000DriveTiltSensor(WS1000Entity, SensorEntity):
+class WS1000DriveTiltSensor(WS1000DriveEntity, SensorEntity):
     _attr_translation_key = "slat_position"
     _attr_native_unit_of_measurement = UnitOfRatio.PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, f"tilt_{drive.object_id}")
-        self.drive = drive
-
-    @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+        super().__init__(coordinator, entry, drive, f"tilt_{drive.object_id}")
 
     @property
     def native_value(self):
-        return self.coordinator.data["drives"][self.drive.object_id].get("tilt")
+        return self.drive_status.get("tilt")
 
 
-class WS1000DriveGuiStatusSensor(WS1000Entity, SensorEntity):
+class WS1000DriveGuiStatusSensor(WS1000DriveEntity, SensorEntity):
     """Read-only four-state GUI_DF symbol/status for one WS1000 actuator."""
 
     _attr_device_class = SensorDeviceClass.ENUM
@@ -204,37 +194,23 @@ class WS1000DriveGuiStatusSensor(WS1000Entity, SensorEntity):
         super().__init__(
             coordinator,
             entry,
+            drive,
             f"gui_{drive.object_id}_{desc.key}",
         )
-        self.drive = drive
         self.desc = desc
         self._attr_translation_key = desc.translation_key
         self._attr_icon = desc.icon
 
     @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
-
-    @property
     def native_value(self):
-        raw = (
-            self.coordinator.data["drives"]
-            .get(self.drive.object_id, {})
-            .get("gui_df", {})
-            .get(self.desc.key)
-        )
+        raw = self.drive_status.get("gui_df", {}).get(self.desc.key)
         if raw is None:
             return None
         return GUI_STATE_BY_RAW.get(raw)
 
     @property
     def extra_state_attributes(self):
-        raw = (
-            self.coordinator.data["drives"]
-            .get(self.drive.object_id, {})
-            .get("gui_df", {})
-            .get(self.desc.key)
-        )
+        raw = self.drive_status.get("gui_df", {}).get(self.desc.key)
         return {
             "raw_value": raw,
             "elsner_state": {

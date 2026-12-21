@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_HOST, DEFAULT_SCAN_INTERVAL, PLATFORMS
 from .coordinator import WS1000Coordinator
 from .migration import prepare_device_registry
-from .protocol import WS1000Client, WS1000Drive, WS1000Group
+from .protocol import WS1000Client, WS1000Drive, WS1000Group, WS1000Output
 
 
 @dataclass
@@ -18,6 +18,7 @@ class WS1000RuntimeData:
     coordinator: WS1000Coordinator
     drives: list[WS1000Drive]
     groups: list[WS1000Group]
+    outputs: list[WS1000Output]
     actuator_parent_device_id: str
     groups_parent_device_id: str
 
@@ -35,13 +36,14 @@ async def async_setup_entry(
     )
 
     client = WS1000Client(entry.data[CONF_HOST])
-    drives, groups = await asyncio.to_thread(client.discover_topology)
+    drives, groups, outputs = await asyncio.to_thread(client.discover_topology)
 
     coordinator = WS1000Coordinator(
         hass,
         client,
         drives,
         DEFAULT_SCAN_INTERVAL,
+        outputs,
     )
     await coordinator.async_config_entry_first_refresh()
 
@@ -50,6 +52,7 @@ async def async_setup_entry(
         coordinator=coordinator,
         drives=drives,
         groups=groups,
+        outputs=outputs,
         actuator_parent_device_id=actuator_parent_device_id,
         groups_parent_device_id=groups_parent_device_id,
     )

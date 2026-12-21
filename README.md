@@ -1,5 +1,11 @@
 # Elsner WS1000 – Home Assistant Custom Integration
 
+> **Hardware test 01 · experimental** — This branch adds RF-MSG drives and
+> binary heating/cooling outputs. It can operate real devices. Use the
+> [test installation, checks and rollback guide](HARDWARE_TEST.md) and
+> the fixed ZIP linked in your issue. The normal installation instructions
+> below are for the stable version.
+
 Local Home Assistant integration for the **Elsner WS1000** building controller.
 
 The integration communicates directly with the WS1000 over the local network using TCP port **4242**. No cloud service is required. Actuator names and supported physical drives are discovered dynamically from the controller; no actuator names are hard-coded.

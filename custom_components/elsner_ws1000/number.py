@@ -5,7 +5,7 @@ import asyncio
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.const import PERCENTAGE
 
-from .entity import WS1000Entity, drive_device_info
+from .entity import WS1000DriveEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -25,26 +25,12 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities(entities)
 
 
-class WS1000BaseNumber(WS1000Entity, NumberEntity):
+class WS1000BaseNumber(WS1000DriveEntity, NumberEntity):
     _attr_native_min_value = 0
     _attr_native_max_value = 100
     _attr_native_step = 1
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
-
-    def __init__(self, coordinator, entry, drive, unique_suffix):
-        super().__init__(coordinator, entry, unique_suffix)
-        self.drive = drive
-
-    @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
-
-    def _status(self):
-        return (
-            self.coordinator.data["drives"]
-            .get(self.drive.object_id, {})
-        )
 
 
 class WS1000DrivePositionNumber(WS1000BaseNumber):
@@ -64,14 +50,14 @@ class WS1000DrivePositionNumber(WS1000BaseNumber):
         # Prefer the WS1000 target value. When the controller has no active
         # target, fall back to the actual position. This mirrors the Elsner
         # app display.
-        status = self._status()
+        status = self.drive_status
         value = status.get("target_position")
         if value is None:
             value = status.get("position")
         return value
 
     async def async_set_native_value(self, value):
-        status = self._status()
+        status = self.drive_status
         position = int(round(value))
 
         # The WS1000 B command always sends travel and slat position together.
@@ -112,14 +98,14 @@ class WS1000DriveTiltNumber(WS1000BaseNumber):
     def native_value(self):
         # Prefer the target slat value. If no valid target is reported, use
         # the actual slat position, like the Elsner app.
-        status = self._status()
+        status = self.drive_status
         value = status.get("target_tilt")
         if value is None:
             value = status.get("tilt")
         return value
 
     async def async_set_native_value(self, value):
-        status = self._status()
+        status = self.drive_status
 
         # Preserve the currently known travel position when only the slat
         # slider is changed.

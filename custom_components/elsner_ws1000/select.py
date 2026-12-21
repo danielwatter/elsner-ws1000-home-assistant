@@ -2,7 +2,7 @@ import asyncio
 
 from homeassistant.components.select import SelectEntity
 
-from .entity import WS1000Entity, drive_device_info
+from .entity import WS1000DriveEntity
 from .labels import MODE_AUTO, MODE_MANUAL
 
 
@@ -14,21 +14,16 @@ async def async_setup_entry(hass, entry, async_add_entities):
     )
 
 
-class WS1000Mode(WS1000Entity, SelectEntity):
+class WS1000Mode(WS1000DriveEntity, SelectEntity):
     _attr_translation_key = "operating_mode"
     _attr_options = [MODE_AUTO, MODE_MANUAL]
 
     def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, f"mode_{drive.object_id}")
-        self.drive = drive
-
-    @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+        super().__init__(coordinator, entry, drive, f"mode_{drive.object_id}")
 
     @property
     def current_option(self):
-        mode = self.coordinator.data["drives"][self.drive.object_id].get("mode")
+        mode = self.drive_status.get("mode")
         return mode if mode in (MODE_AUTO, MODE_MANUAL) else None
 
     async def async_select_option(self, option: str):

@@ -89,3 +89,23 @@ class WS1000Entity(CoordinatorEntity):
     @property
     def device_info(self):
         return controller_device_info(self._entry)
+
+
+class WS1000DriveEntity(WS1000Entity):
+    """All entities for one drive share its status and availability."""
+
+    def __init__(self, coordinator, entry, drive, unique_suffix: str) -> None:
+        super().__init__(coordinator, entry, unique_suffix)
+        self.drive = drive
+
+    @property
+    def device_info(self):
+        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.drive.object_id in self.coordinator.data["drives"]
+
+    @property
+    def drive_status(self) -> dict:
+        return self.coordinator.data["drives"].get(self.drive.object_id, {})

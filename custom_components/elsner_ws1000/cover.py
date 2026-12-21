@@ -3,7 +3,7 @@ import asyncio
 
 from homeassistant.components.cover import CoverEntity, CoverEntityFeature, CoverDeviceClass
 
-from .entity import WS1000Entity, drive_device_info, group_device_info
+from .entity import WS1000DriveEntity, WS1000Entity, group_device_info
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
@@ -21,7 +21,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     async_add_entities(entities)
 
 
-class WS1000Cover(WS1000Entity, CoverEntity):
+class WS1000Cover(WS1000DriveEntity, CoverEntity):
     """WS1000 actuator control.
 
     Deliberately stateless for command availability:
@@ -39,18 +39,14 @@ class WS1000Cover(WS1000Entity, CoverEntity):
     )
 
     def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, f"cover_{drive.object_id}")
-        self.drive = drive
+        super().__init__(coordinator, entry, drive, f"cover_{drive.object_id}")
         self._attr_name = None
-        self._attr_device_class = (
-            CoverDeviceClass.AWNING if drive.kind == "awning"
-            else CoverDeviceClass.BLIND if drive.kind == "blind"
-            else CoverDeviceClass.WINDOW
-        )
-
-    @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+        self._attr_device_class = {
+            "awning": CoverDeviceClass.AWNING,
+            "blind": CoverDeviceClass.BLIND,
+            "shutter": CoverDeviceClass.SHUTTER,
+            "window": CoverDeviceClass.WINDOW,
+        }.get(drive.kind, CoverDeviceClass.WINDOW)
 
     @property
     def current_cover_position(self):
@@ -67,11 +63,7 @@ class WS1000Cover(WS1000Entity, CoverEntity):
         Therefore the percentage is inverted for the cover entity only.
         The dedicated WS1000 sensors/sliders keep their native Elsner values.
         """
-        status = (
-            self.coordinator.data["drives"]
-            .get(self.drive.object_id, {})
-        )
-        position = status.get("position")
+        position = self.drive_status.get("position")
         if position is None:
             return None
 
