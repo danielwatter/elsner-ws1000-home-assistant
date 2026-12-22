@@ -1,7 +1,8 @@
 from __future__ import annotations
+
 import asyncio
-from datetime import timedelta
 import logging
+from datetime import timedelta
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -28,32 +29,28 @@ class WS1000Coordinator(DataUpdateCoordinator[dict]):
             update_interval=timedelta(seconds=scan_interval),
         )
         self.client = client
-        self.drives = drives
-        self.outputs = outputs
+        self.actuators = (*drives, *outputs)
 
     async def _async_update_data(self) -> dict:
         try:
             weather = await asyncio.to_thread(self.client.read_weather)
+            # Missing slots are unavailable. A valid output state can still be None.
             statuses = {}
-            for drive in self.drives:
-                try:
-                    statuses[drive.object_id] = await asyncio.to_thread(
-                        self.client.read_status, drive.object_id, wireless=drive.wireless
-                    )
-                except (OSError, WS1000Error) as exc:
-                    if not drive.wireless:
-                        raise
-                    _LOGGER.debug("RF drive %s unavailable: %s", drive.object_id, exc)
-
-            # A missing slot is unavailable. A valid reply may still give an unknown state.
             output_states = {}
-            for output in self.outputs:
+            for device in self.actuators:
+                is_drive = isinstance(device, WS1000Drive)
+                if is_drive:
+                    read, states = self.client.read_status, statuses
+                else:
+                    read, states = self.client.read_output_state, output_states
                 try:
-                    output_states[output.object_id] = await asyncio.to_thread(
-                        self.client.read_output_state, output.object_id, wireless=output.wireless
+                    states[device.object_id] = await asyncio.to_thread(
+                        read, device.object_id, wireless=device.wireless
                     )
                 except (OSError, WS1000Error) as exc:
-                    _LOGGER.debug("Output %s unavailable: %s", output.object_id, exc)
+                    if is_drive and not device.wireless:
+                        raise
+                    _LOGGER.debug("Actuator %s unavailable: %s", device.object_id, exc)
             return {"weather": weather, "drives": statuses, "outputs": output_states}
         except Exception as exc:
             raise UpdateFailed(str(exc)) from exc

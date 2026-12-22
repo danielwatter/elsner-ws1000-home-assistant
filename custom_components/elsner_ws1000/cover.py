@@ -1,7 +1,12 @@
 from __future__ import annotations
+
 import asyncio
 
-from homeassistant.components.cover import CoverEntity, CoverEntityFeature, CoverDeviceClass
+from homeassistant.components.cover import (
+    CoverDeviceClass,
+    CoverEntity,
+    CoverEntityFeature,
+)
 
 from .entity import WS1000DriveEntity, WS1000Entity, group_device_info
 
@@ -41,12 +46,7 @@ class WS1000Cover(WS1000DriveEntity, CoverEntity):
     def __init__(self, coordinator, entry, drive):
         super().__init__(coordinator, entry, drive, f"cover_{drive.object_id}")
         self._attr_name = None
-        self._attr_device_class = {
-            "awning": CoverDeviceClass.AWNING,
-            "blind": CoverDeviceClass.BLIND,
-            "shutter": CoverDeviceClass.SHUTTER,
-            "window": CoverDeviceClass.WINDOW,
-        }.get(drive.kind, CoverDeviceClass.WINDOW)
+        self._attr_device_class = CoverDeviceClass(drive.kind)
 
     @property
     def current_cover_position(self):

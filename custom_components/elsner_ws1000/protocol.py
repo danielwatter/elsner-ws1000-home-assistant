@@ -1,31 +1,24 @@
 from __future__ import annotations
+
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 from .const import (
-    CONFIG_REQUEST, INIT_REPLY, PORT, REQUEST_2, WEATHER_REQUEST, WS1000_PREFIX
+    CONFIG_REQUEST,
+    INIT_REPLY,
+    PORT,
+    REQUEST_2,
+    WEATHER_REQUEST,
+    WS1000_PREFIX,
 )
 
 CONNECT_TIMEOUT = 5.0
 SOCKET_TIMEOUT = 2.0
 CONFIG_REPLY_HEADER = bytes.fromhex("05 02 01")
 STATUS_REPLY_HEADER = bytes.fromhex("09 01 15")
-WIRED_DRIVE_KINDS = {
-    2010: "window",
-    2011: "awning",
-    2012: "blind",
-    2013: "shutter",
-}
-RF_DRIVE_KINDS = {
-    3202: "awning",
-    3203: "window",
-    3206: "shutter",
-    3207: "blind",
-}
-WIRED_OUTPUT_SUBTYPES = {1011, 1014}
-RF_OUTPUT_SUBTYPES = {3110, 3111}
-UNSUPPORTED_SUBTYPES = {3201, 3221, 3270, 3271}
 
 
 @dataclass(frozen=True)
@@ -47,6 +40,23 @@ class WS1000Output:
     object_id: int
     name: str
     wireless: bool = False
+
+
+# Elsner Slot_Sub_Typ identifies the actuator independently of its slot number.
+ACTUATOR_TYPES: dict[int, Callable[[int, str], WS1000Drive | WS1000Output]] = {
+    2010: partial(WS1000Drive, kind="window"),
+    2011: partial(WS1000Drive, kind="awning"),
+    2012: partial(WS1000Drive, kind="blind"),
+    2013: partial(WS1000Drive, kind="shutter"),
+    3202: partial(WS1000Drive, kind="awning", wireless=True),
+    3203: partial(WS1000Drive, kind="window", wireless=True),
+    3206: partial(WS1000Drive, kind="shutter", wireless=True),
+    3207: partial(WS1000Drive, kind="blind", wireless=True),
+    1011: WS1000Output,  # Heating
+    1014: WS1000Output,  # Cooling
+    3110: partial(WS1000Output, wireless=True),  # Heating relay
+    3111: partial(WS1000Output, wireless=True),  # Cooling relay
+}
 
 
 class WS1000Error(Exception):
@@ -130,24 +140,14 @@ class WS1000Client:
         name_bytes = frame[569:].split(b"\x00", 1)[0]
         return name_bytes.decode("utf-8", errors="replace").strip()
 
-    @staticmethod
-    def _decode_drive_kind(frame: bytes) -> str:
-        signature = frame[98:102]
-        if signature == bytes.fromhex("00 01 00 02"):
-            return "awning"
-        if signature == bytes.fromhex("00 00 00 01"):
-            return "blind"
-        return "window"
-
     def discover_topology(
         self,
     ) -> tuple[list[WS1000Drive], list[WS1000Group], list[WS1000Output]]:
         """Read config once and return drives, groups and binary outputs."""
         frames = self._read_config_frames()
 
-        drives: dict[int, WS1000Drive] = {}
+        actuators: dict[int, WS1000Drive | WS1000Output] = {}
         groups: dict[int, WS1000Group] = {}
-        outputs: dict[int, WS1000Output] = {}
 
         for frame in frames:
             if len(frame) < 570:
@@ -161,32 +161,22 @@ class WS1000Client:
             if 0 <= oid < 20:
                 groups[oid] = WS1000Group(oid, name)
                 continue
-            if 70 <= oid <= 76:
+            if 70 <= oid <= 76 or frame[21:24] != CONFIG_REPLY_HEADER:
                 continue
 
-            subtype = 0
-            if frame[21:24] == CONFIG_REPLY_HEADER:
-                subtype = int.from_bytes(frame[45:49], "big")
+            subtype = int.from_bytes(frame[45:49], "big")
+            factory = ACTUATOR_TYPES.get(subtype)
+            if factory is not None:
+                actuators[oid] = factory(oid, name)
 
-            if subtype in WIRED_OUTPUT_SUBTYPES or subtype in RF_OUTPUT_SUBTYPES:
-                outputs[oid] = WS1000Output(oid, name, wireless=subtype in RF_OUTPUT_SUBTYPES)
-                continue
-            if subtype in UNSUPPORTED_SUBTYPES:
-                continue
-
-            kind = RF_DRIVE_KINDS.get(subtype) or WIRED_DRIVE_KINDS.get(subtype)
-            if kind is None and 100 <= oid <= 107:
-                kind = self._decode_drive_kind(frame)
-            if kind is not None:
-                drives[oid] = WS1000Drive(oid, name, kind, wireless=subtype in RF_DRIVE_KINDS)
-
-        if not drives and not outputs:
+        if not actuators:
             raise WS1000Error("No supported actuators found in WS1000 configuration")
 
+        ordered = [actuators[slot] for slot in sorted(actuators)]
         return (
-            sorted(drives.values(), key=lambda drive: drive.object_id),
-            sorted(groups.values(), key=lambda group: group.object_id),
-            sorted(outputs.values(), key=lambda output: output.object_id),
+            [device for device in ordered if isinstance(device, WS1000Drive)],
+            [groups[slot] for slot in sorted(groups)],
+            [device for device in ordered if isinstance(device, WS1000Output)],
         )
 
     def _status_request(self, object_id: int) -> bytes:

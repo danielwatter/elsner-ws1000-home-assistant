@@ -1,7 +1,7 @@
 """Exercise partial WS1000 outages with Home Assistant Core and synthetic replies."""
 
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, Mock
 
 from homeassistant.config_entries import ConfigEntryState
@@ -19,7 +19,7 @@ from custom_components.elsner_ws1000 import (
 )
 from custom_components.elsner_ws1000.coordinator import WS1000Coordinator
 from custom_components.elsner_ws1000.entity import WS1000DriveEntity
-from custom_components.elsner_ws1000.protocol import WS1000Client
+from custom_components.elsner_ws1000.protocol import WS1000Client, WS1000Error
 
 
 def config(slot, subtype):
@@ -38,6 +38,88 @@ def status(slot, connection=1, position=35):
     data[80] = connection
     data[81] = position
     return data
+
+
+class TestDiscovery(TestCase):
+    def test_controller_layout_without_legacy_signatures(self):
+        client = WS1000Client("test.invalid")
+        # Reproduce the measured device layout with anonymous names.
+        slots = {
+            0: 1,
+            1: 1,
+            2: 1,
+            3: 1,
+            100: 2010,
+            101: 2011,
+            102: 2012,
+            103: 2012,
+            105: 2011,
+            106: 2012,
+            107: 2012,
+            126: 101,
+            128: 901,
+            129: 3301,
+        }
+        client._read_config_frames = Mock(
+            return_value=[config(i, st) for i, st in reversed(slots.items())]
+        )
+        drives, groups, outputs = client.discover_topology()
+        client._read_config_frames.assert_called_once_with()
+        self.assertEqual(
+            [(d.object_id, d.kind) for d in drives],
+            [
+                (100, "window"),
+                (101, "awning"),
+                (102, "blind"),
+                (103, "blind"),
+                (105, "awning"),
+                (106, "blind"),
+                (107, "blind"),
+            ],
+        )
+        self.assertFalse(any(d.wireless for d in drives))
+        self.assertEqual([g.object_id for g in groups], [0, 1, 2, 3])
+        self.assertEqual(outputs, [])
+
+    def test_only_documented_actuator_subtypes_are_exposed(self):
+        client = WS1000Client("test.invalid")
+        wrong_header = config(100, 2010)
+        wrong_header[22] = 1
+        unknown = config(101, 9999)
+        unknown[98:102] = bytes.fromhex("00 01 00 02")
+        ignored = [
+            wrong_header,
+            unknown,
+            config(102, 0),
+            config(70, 2010),
+            config(103, 3201),
+            config(104, 3221),
+            config(105, 3270),
+            config(106, 3271),
+            config(107, 2012)[:569],
+        ]
+        client._read_config_frames = Mock(return_value=ignored)
+        with self.assertRaisesRegex(WS1000Error, "No supported actuators"):
+            client.discover_topology()
+
+        supported = [2013, 3202, 3203, 3206, 3207, 1011, 1014, 3110, 3111]
+        replies = [config(slot, st) for slot, st in enumerate(supported, 256)]
+        client._read_config_frames.return_value = ignored + replies + replies
+        drives, _, outputs = client.discover_topology()
+        self.assertEqual(
+            [(d.kind, d.wireless) for d in drives],
+            [
+                ("shutter", False),
+                ("awning", True),
+                ("window", True),
+                ("shutter", True),
+                ("blind", True),
+            ],
+        )
+        self.assertEqual(
+            [(o.object_id, o.wireless) for o in outputs],
+            [(261, False), (262, False), (263, True), (264, True)],
+        )
 
 
 class TestAvailability(IsolatedAsyncioTestCase):

@@ -5,6 +5,10 @@
 > [test installation, checks and rollback guide](HARDWARE_TEST.md) and
 > the fixed ZIP linked in your issue. The normal installation instructions
 > below are for the stable version.
+>
+> The current branch uses Elsner's documented slot subtypes exclusively for
+> actuators. Unknown subtypes and incompatible parameter replies are skipped.
+> The original test ZIPs linked in the issues predate this change.
 
 Local Home Assistant integration for the **Elsner WS1000** building controller.
 

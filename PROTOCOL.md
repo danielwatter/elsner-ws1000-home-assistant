@@ -6,7 +6,8 @@ before enabling new devices.
 
 ## Object ranges
 
-- Physical actuators used by the integration: object IDs `100..107`.
+- Physical drives and binary outputs are identified by their IG slot subtype.
+  Their two-byte slot numbers identify the devices in Home Assistant.
 - User-configurable WS1000 groups: protocol object IDs `0..19`.
 - Internal security/alarm objects such as IDs `70..76` are not drive groups
   and are not exposed as cover entities.
@@ -85,7 +86,8 @@ Home Assistant and leaves unrelated flags untouched.
 Sources are the technical replies from Elsner support and development
 and the status structure supplied in that correspondence.
 The subtype assignments and command semantics below come from Elsner.
-The affected device classes still need verification on a configured installation.
+The verification notes below distinguish controller measurements, local tests
+and feedback from the hardware test build.
 
 ### Discovering devices by slot subtype
 
@@ -101,11 +103,12 @@ to `MT_PARAM_GET` and `DT_IG_PARAMATER` in the vendor description.
 | Operate device | `MT_DATA_PUT` (6) | `DT_MOVEMENT_DATA` (20 / `0x14`), version 1 |
 | Change automatic mode or locks | `MT_DATA_PUT` (6) | `DT_AUTOMATIC_FLAG_DATA` (23 / `0x17`) |
 
-The legacy discovery accepts covers in slots `100..107`, uses a four-byte
-signature at `frame[98:102]` and defaults to window for unrecognized
-signatures. The extension retains this behavior for those slots when the
-subtype does not identify a documented device or an explicitly excluded slot
-type.
+The integration creates actuators only for named slots with a supported
+subtype in a version 2 IG parameter reply. It no longer guesses the device
+class from a slot range or a signature. A different reply format or unknown
+subtype can therefore leave a previously inferred device unavailable. If
+there are no supported actuators at all, setup reports a discovery error.
+Group discovery still uses the dedicated user group range.
 
 Elsner development supplied the layout of the IG parameter reply in a
 follow-up. The offsets below are zero-based and include the two-byte TCP
@@ -124,8 +127,9 @@ For a complete reply of at least 49 bytes with header
 `int.from_bytes(frame[45:49], "big")`. For example, `00 00 0C 83`
 decodes to 3203 (RF-MSG window). The extension uses this field to identify
 the supported subtypes and matches replies against the full two-byte slot ID.
-Verify the mapping against known wired devices and captures from the affected
-setups before release.
+The slot mapping sets the drive kind and radio flag once. Home Assistant
+uses the corresponding cover class directly. A single polling loop reads
+drives and binary outputs, each with its own interpretation of byte 81.
 
 ### Read-only check on the development controller
 
@@ -143,9 +147,17 @@ status reply for every drive.
 | 128 | 901 | P04 weather station |
 | 129 | 3301 | WGTH 1 room sensor |
 
-This controller reported no supported heating or cooling outputs and no
-RF-MSG drives. Those devices and their controls still require checks on the
-affected installations.
+A second read-only probe compared subtype-only discovery against the installed
+integration using the same 500 replies. Slot numbers, names and drive classes
+matched, as did all four groups. All seven drives returned status and the
+weather query returned eight fields. The probe sent no control commands.
+This controller has no supported heating or cooling outputs or RF-MSG drives.
+
+An isolated Home Assistant Core test recreated this layout with synthetic
+replies. For the stable version, the first test build and subtype-only
+discovery, all 320 entity unique IDs, entity IDs, device associations and
+simulated states matched. A second synthetic layout covering all supported
+subtypes matched the first test build across 541 entities.
 
 ### Heating and cooling outputs (issue #2)
 
@@ -220,13 +232,10 @@ on connected and unreachable RF hardware is still pending. The integration expos
   Reads are sequential, so an unresponsive device can still delay the update
   until the existing socket timeout expires.
 
-### Hardware verification before enabling support
+### Hardware verification before release
 
-- Verify the documented subtype offset using the IG parameter replies from
-  known devices. The current diagnostic report records the slot IDs, the
-  legacy signature at offset 98 and raw status replies. A new diagnostic run
-  must read and record the subtype at offset 45 to verify it on the affected
-  installations.
+- [The RF-MSG window was reported working in the first test build](https://github.com/danielwatter/elsner-ws1000-home-assistant/issues/3#issuecomment-7924228616).
+  That report predates removal of the legacy discovery path.
 - For Thomas, identify the heating and cooling slot subtypes. Compare the raw
   state with the controller in off and on for each output, including a change
   initiated in the Elsner app. Verify command and state feedback separately.
