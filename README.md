@@ -33,8 +33,7 @@ The integration communicates directly with the WS1000 over the local network usi
 
 ### Building automation
 - **Building automatic mode** button on the WS1000 controller device
-- The button is available when at least one actuator is in Manual mode
-- Pressing it returns all currently manual actuators to Automatic mode
+- Pressing it returns reachable drives reporting Manual mode to Automatic mode
 - Uses the confirmed per-actuator automatic-mode command; no undocumented broadcast command is used
 
 ### Weather
@@ -106,6 +105,12 @@ The actuator and group device names are read directly from the WS1000 configurat
 
 Only the confirmed WS1000 user-group range 0–19 is exposed. Internal system/alarm objects are not exposed as group covers.
 
+If discovery is interrupted, the integration logs a warning and loads the
+devices it could identify. Existing entities for missing devices remain
+unavailable. Reload the integration once the connection is stable to
+rediscover them. A temporary status failure for an already discovered
+wireless drive or binary output clears on the next valid poll.
+
 ## Position semantics
 
 The native WS1000 position scale is:
@@ -113,7 +118,9 @@ The native WS1000 position scale is:
 - `0 %` = fully up / retracted
 - `100 %` = fully down / extended
 
-Home Assistant Cover position uses the opposite convention. The integration therefore inverts the value only for the native HA Cover state. Dedicated WS1000 position sensors and sliders retain the original Elsner 0–100 % semantics.
+For blinds, shutters and awnings, Home Assistant cover position uses the
+opposite convention. Windows use the controller value directly, with 0 %
+closed and 100 % open. Position sensors and sliders keep the Elsner values.
 
 For blinds, direct travel-position commands use the WS1000 combined position/slat telegram:
 
@@ -125,7 +132,14 @@ Windows and awnings are unaffected by this blind-specific behavior.
 
 ## Stop behavior
 
-Home Assistant's native Cover STOP command uses the experimentally validated WS1000 stop sequence. Full UP and DOWN commands remain independent.
+Stop uses the drive's reported direction when available. With a valid reply
+but missing position data, it uses the last direction sent by Home Assistant.
+Groups rely entirely on that last direction. Movement from the Elsner app
+can make the remembered direction stale. A reload clears it.
+
+If no direction is known or the connection fails, Home Assistant reports an
+error. No second command is sent automatically. Check the actual movement at
+the controller, as a failed stop can leave the drive moving.
 
 ## Alarm and GUI_DF states
 

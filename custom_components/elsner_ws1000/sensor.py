@@ -1,10 +1,14 @@
 from dataclasses import dataclass
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.const import UnitOfRatio, UnitOfTemperature
 
 from .entity import WS1000DriveEntity, WS1000Entity
-from .labels import GUI_STATE_ALARM, GUI_STATE_ACTIVE, GUI_STATE_BY_RAW, GUI_STATE_DISABLED, GUI_STATE_VISIBLE
+from .labels import GUI_STATE_BY_RAW
 
 
 @dataclass(frozen=True)
@@ -68,8 +72,6 @@ GUI_DESCS = (
     GuiDesc("reference_run", "gui_reference_run", "mdi:axis-arrow"),
 )
 
-GUI_DESC_BY_KEY = {desc.key: desc for desc in GUI_DESCS}
-
 
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data.coordinator
@@ -80,7 +82,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
     for drive in entry.runtime_data.drives:
         entities.append(WS1000DrivePositionSensor(coordinator, entry, drive))
         if drive.kind == "blind":
-            entities.append(WS1000DriveTiltSensor(coordinator, entry, drive))
+            entities.append(WS1000DrivePositionSensor(coordinator, entry, drive, "tilt"))
 
         # GUI_DF status entities are deliberately created for every actuator
         # during integration setup, regardless of their current raw value.
@@ -128,7 +130,7 @@ class WS1000BrightnessSensor(WS1000Entity, SensorEntity):
         if lux is None:
             return None
         if lux < 1000:
-            return f"{int(round(lux))} lx"
+            return f"{round(lux)} lx"
         return f"{lux / 1000.0:.1f} klx"
 
 
@@ -152,41 +154,26 @@ class WS1000CombinedWindSensor(WS1000Entity, SensorEntity):
 
 
 class WS1000DrivePositionSensor(WS1000DriveEntity, SensorEntity):
-    _attr_translation_key = "position"
+    """Report actual travel or tilt with the native Elsner percentage."""
+
     _attr_native_unit_of_measurement = UnitOfRatio.PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
 
-    def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, drive, f"position_{drive.object_id}")
+    def __init__(self, coordinator, entry, drive, key="position"):
+        super().__init__(coordinator, entry, drive, f"{key}_{drive.object_id}")
+        self._key = key
+        self._attr_translation_key = "slat_position" if key == "tilt" else "position"
 
     @property
     def native_value(self):
-        return self.drive_status.get("position")
-
-
-class WS1000DriveTiltSensor(WS1000DriveEntity, SensorEntity):
-    _attr_translation_key = "slat_position"
-    _attr_native_unit_of_measurement = UnitOfRatio.PERCENTAGE
-    _attr_state_class = SensorStateClass.MEASUREMENT
-
-    def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, drive, f"tilt_{drive.object_id}")
-
-    @property
-    def native_value(self):
-        return self.drive_status.get("tilt")
+        return self.drive_status.get(self._key)
 
 
 class WS1000DriveGuiStatusSensor(WS1000DriveEntity, SensorEntity):
     """Read-only four-state GUI_DF symbol/status for one WS1000 actuator."""
 
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = (
-        GUI_STATE_DISABLED,
-        GUI_STATE_VISIBLE,
-        GUI_STATE_ACTIVE,
-        GUI_STATE_ALARM,
-    )
+    _attr_options = tuple(GUI_STATE_BY_RAW.values())
     _attr_state_class = None
     _attr_native_unit_of_measurement = None
 

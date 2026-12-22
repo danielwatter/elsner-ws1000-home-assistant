@@ -23,11 +23,22 @@ Confirmed sequences:
 - Full up/retract: `U -> P -> p`
 - Full down/extend: `D -> N -> n`
 
-For a moving actuator, STOP is performed by a short command in the opposite
-direction. For physical actuators the integration determines direction from
-actual versus target position. For groups, the integration tracks the last
-direction initiated by Home Assistant and uses a fallback sequence when the
-direction is unknown.
+STOP sends one short command in the opposite direction. Individual drives
+keep the 50 ms pulse and groups keep the 200 ms pulse. The following
+decisions describe the integration's behavior.
+
+- A fresh drive status takes precedence. Equal actual and target positions
+  cause no pulse. When either value is unknown in a valid reply, use the
+  last successfully sent movement direction for that slot.
+- Groups have no aggregate position. They use the last group movement sent
+  successfully by this integration. A failed send never records a new
+  direction. The controller does not confirm physical execution and movement
+  from other controls can invalidate this information.
+- A successful stop clears the remembered direction. It is also lost on
+  reload. Without a usable direction, report an error and send no pulse.
+- A socket failure or reported radio timeout aborts the command. No second
+  sequence is sent and no command is queued for reconnection. A failed stop
+  does not guarantee that the actuator has stopped.
 
 ## Direct actuator positioning
 
@@ -106,9 +117,21 @@ to `MT_PARAM_GET` and `DT_IG_PARAMATER` in the vendor description.
 The integration creates actuators only for named slots with a supported
 subtype in a version 2 IG parameter reply. It no longer guesses the device
 class from a slot range or a signature. A different reply format or unknown
-subtype can therefore leave a previously inferred device unavailable. If
-there are no supported actuators at all, setup reports a discovery error.
-Group discovery still uses the dedicated user group range.
+subtype can therefore leave a previously inferred device unavailable.
+Group discovery requires the same IG header and uses the dedicated user
+group range. A group can be loaded even when no drives have been discovered.
+
+The client reads up to 500 frames per discovery request. This is a local
+limit, not a required number of replies for every firmware version. On a
+timeout or disconnect after some replies, the client logs a warning and
+processes complete replies already received. With no replies the original
+connection error is raised. A result without supported actuators or groups
+cannot complete setup.
+
+Home Assistant retains registered entities for missing slots as unavailable.
+Discovery runs again on reload. Registry cleanup runs only after discovery
+and the first successful refresh. It selects records for this config entry
+and retains conversion of older identifier formats.
 
 Elsner development supplied the layout of the IG parameter reply in a
 follow-up. The offsets below are zero-based and include the two-byte TCP
@@ -158,6 +181,12 @@ replies. For the stable version, the first test build and subtype-only
 discovery, all 320 entity unique IDs, entity IDs, device associations and
 simulated states matched. A second synthetic layout covering all supported
 subtypes matched the first test build across 541 entities.
+
+In a simulated partial reload, one blind and one group were omitted.
+Home Assistant marked all 46 associated entities unavailable. Service calls
+for those covers did not reach the client, while a known window still
+accepted a command. Reloading the complete layout restored all 320 entity
+and device associations. Commands in these tests were mocked.
 
 ### Heating and cooling outputs (issue #2)
 

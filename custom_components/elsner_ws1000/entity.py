@@ -1,17 +1,22 @@
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.device_registry import ChildDeviceInfo
+"""Shared Home Assistant entity behavior for the WS1000."""
 
-from .const import DOMAIN
+import asyncio
+
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.device_registry import ChildDeviceInfo
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from .const import CONF_HOST, DOMAIN, NAME
+from .protocol import WS1000Error
 
 
 def controller_device_info(entry):
     return {
         "identifiers": {(DOMAIN, entry.entry_id)},
-        "name": "Elsner WS1000",
+        "name": NAME,
         "manufacturer": "Elsner Elektronik",
         "model": "WS1000",
-        "configuration_url": f"http://{entry.data['host']}",
+        "configuration_url": f"http://{entry.data[CONF_HOST]}",
     }
 
 
@@ -22,59 +27,25 @@ def groups_controller_device_info(entry):
         "translation_key": "groups_controller",
         "manufacturer": "Elsner Elektronik",
         "model": "WS1000 Groups",
-        "configuration_url": f"http://{entry.data['host']}",
+        "configuration_url": f"http://{entry.data[CONF_HOST]}",
     }
 
 
-def _parent_device_id(hass, entry) -> str:
-    """Return cached main parent ID; fall back only during migration/setup."""
-    runtime_data = getattr(entry, "runtime_data", None)
-    if runtime_data is not None:
-        device_id = getattr(runtime_data, "actuator_parent_device_id", None)
-        if device_id is not None:
-            return device_id
-
-    return dr.async_get_device_id_by_identifier(
-        hass,
-        (DOMAIN, entry.entry_id),
-        config_entry_id=entry.entry_id,
-    )
-
-
-def drive_device_info(hass, entry, drive) -> ChildDeviceInfo:
-    """Represent a physical actuator as a native HA child device."""
+def drive_device_info(entry, device) -> ChildDeviceInfo:
+    """Keep the original drive identifier for all actuator children."""
     return ChildDeviceInfo(
-        identifiers={
-            (DOMAIN, f"{entry.entry_id}:drive:{drive.object_id}")
-        },
-        name=drive.name,
-        parent_device_id=_parent_device_id(hass, entry),
+        identifiers={(DOMAIN, f"{entry.entry_id}:drive:{device.object_id}")},
+        name=device.name,
+        parent_device_id=entry.runtime_data.actuator_parent_device_id,
     )
 
 
-def _groups_parent_device_id(hass, entry) -> str:
-    """Return cached groups parent ID; fall back only during migration/setup."""
-    runtime_data = getattr(entry, "runtime_data", None)
-    if runtime_data is not None:
-        device_id = getattr(runtime_data, "groups_parent_device_id", None)
-        if device_id is not None:
-            return device_id
-
-    return dr.async_get_device_id_by_identifier(
-        hass,
-        (DOMAIN, f"{entry.entry_id}:groups"),
-        config_entry_id=entry.entry_id,
-    )
-
-
-def group_device_info(hass, entry, group) -> ChildDeviceInfo:
-    """Represent a WS1000 user group below the independent groups parent."""
+def group_device_info(entry, group) -> ChildDeviceInfo:
+    """Represent a user group below the groups parent."""
     return ChildDeviceInfo(
-        identifiers={
-            (DOMAIN, f"{entry.entry_id}:group:{group.object_id}")
-        },
+        identifiers={(DOMAIN, f"{entry.entry_id}:group:{group.object_id}")},
         name=group.name,
-        parent_device_id=_groups_parent_device_id(hass, entry),
+        parent_device_id=entry.runtime_data.groups_parent_device_id,
     )
 
 
@@ -85,6 +56,20 @@ class WS1000Entity(CoordinatorEntity):
         super().__init__(coordinator)
         self._entry = entry
         self._attr_unique_id = f"{entry.entry_id}_{unique_suffix}"
+
+    async def _async_send(self, command, *args) -> None:
+        """Report command failures immediately without another write."""
+        if not self.available:
+            raise HomeAssistantError("WS1000 device unavailable")
+        try:
+            await asyncio.to_thread(command, *args)
+        except (OSError, WS1000Error) as exc:
+            raise HomeAssistantError(f"WS1000 command failed: {exc}") from exc
+
+    async def _async_command(self, command, *args) -> None:
+        """Refresh once after a successful command."""
+        await self._async_send(command, *args)
+        await self.coordinator.async_request_refresh()
 
     @property
     def device_info(self):
@@ -100,11 +85,14 @@ class WS1000DriveEntity(WS1000Entity):
 
     @property
     def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+        return drive_device_info(self._entry, self.drive)
 
     @property
     def available(self) -> bool:
-        return super().available and self.drive.object_id in self.coordinator.data["drives"]
+        return (
+            super().available
+            and self.drive.object_id in self.coordinator.data["drives"]
+        )
 
     @property
     def drive_status(self) -> dict:

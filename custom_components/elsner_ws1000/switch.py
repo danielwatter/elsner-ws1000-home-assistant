@@ -1,5 +1,3 @@
-import asyncio
-
 from homeassistant.components.switch import SwitchEntity
 
 from .entity import WS1000DriveEntity, WS1000Entity, drive_device_info
@@ -14,8 +12,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
         entities.append(WS1000ActuatorLock(data.coordinator, entry, drive))
 
     entities.extend(
-        WS1000OutputSwitch(data.coordinator, entry, output)
-        for output in data.outputs
+        WS1000OutputSwitch(data.coordinator, entry, output) for output in data.outputs
     )
     async_add_entities(entities)
 
@@ -31,23 +28,28 @@ class WS1000OutputSwitch(WS1000Entity, SwitchEntity):
 
     @property
     def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.output)
+        return drive_device_info(self._entry, self.output)
 
     @property
     def available(self) -> bool:
-        return super().available and self.output.object_id in self.coordinator.data["outputs"]
+        return (
+            super().available
+            and self.output.object_id in self.coordinator.data["outputs"]
+        )
 
     @property
     def is_on(self) -> bool | None:
         return self.coordinator.data["outputs"].get(self.output.object_id)
 
     async def async_turn_on(self, **kwargs):
-        await asyncio.to_thread(self.coordinator.client.short_up, self.output.object_id)
-        await self.coordinator.async_request_refresh()
+        await self._async_command(
+            self.coordinator.client.short_up, self.output.object_id
+        )
 
     async def async_turn_off(self, **kwargs):
-        await asyncio.to_thread(self.coordinator.client.short_down, self.output.object_id)
-        await self.coordinator.async_request_refresh()
+        await self._async_command(
+            self.coordinator.client.short_down, self.output.object_id
+        )
 
 
 class WS1000AutoLock(WS1000DriveEntity, SwitchEntity):
@@ -61,16 +63,14 @@ class WS1000AutoLock(WS1000DriveEntity, SwitchEntity):
         return self.drive_status.get("autolock")
 
     async def async_turn_on(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.set_autolock, self.drive.object_id, True
         )
-        await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.set_autolock, self.drive.object_id, False
         )
-        await self.coordinator.async_request_refresh()
 
 
 class WS1000ActuatorLock(WS1000DriveEntity, SwitchEntity):
@@ -92,17 +92,15 @@ class WS1000ActuatorLock(WS1000DriveEntity, SwitchEntity):
         return raw in (2, 3)
 
     async def async_turn_on(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.set_actuator_lock,
             self.drive.object_id,
             True,
         )
-        await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.set_actuator_lock,
             self.drive.object_id,
             False,
         )
-        await self.coordinator.async_request_refresh()

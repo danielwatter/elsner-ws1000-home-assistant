@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 
-from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
+from homeassistant.components.binary_sensor import (
+    BinarySensorDeviceClass,
+    BinarySensorEntity,
+)
 
 from .entity import WS1000DriveEntity, WS1000Entity
 
@@ -14,9 +17,7 @@ class Desc:
 
 
 # Controller/weather-level binary sensors.
-WEATHER_DESCS = (
-    Desc("rain", "rain", BinarySensorDeviceClass.MOISTURE),
-)
+WEATHER_DESCS = (Desc("rain", "rain", BinarySensorDeviceClass.MOISTURE),)
 
 # Per-actuator alarm/protection states.
 DRIVE_ALARM_DESCS = (
@@ -29,8 +30,7 @@ DRIVE_ALARM_DESCS = (
 async def async_setup_entry(hass, entry, async_add_entities):
     coordinator = entry.runtime_data.coordinator
     entities = [
-        WS1000WeatherBinarySensor(coordinator, entry, desc)
-        for desc in WEATHER_DESCS
+        WS1000WeatherBinarySensor(coordinator, entry, desc) for desc in WEATHER_DESCS
     ]
 
     for drive in entry.runtime_data.drives:

@@ -2,10 +2,11 @@
 
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import frame
 
 from custom_components.elsner_ws1000 import (
@@ -41,6 +42,46 @@ def status(slot, connection=1, position=35):
 
 
 class TestDiscovery(TestCase):
+    def test_interrupted_discovery_keeps_recognized_devices_and_warns(self):
+        for error in (TimeoutError(), ConnectionResetError(), WS1000Error("closed")):
+            with self.subTest(error=type(error).__name__):
+                client = WS1000Client("test.invalid")
+                client._connect = MagicMock()
+                client._recv_frame = Mock(
+                    side_effect=[
+                        config(1, 1),
+                        config(101, 2011),
+                        config(120, 1011),
+                        error,
+                    ]
+                )
+                with self.assertLogs(
+                    "custom_components.elsner_ws1000.protocol", level="WARNING"
+                ) as logs:
+                    drives, groups, outputs = client.discover_topology()
+                self.assertIn("3 replies", logs.output[0])
+                self.assertEqual([d.object_id for d in drives], [101])
+                self.assertEqual([g.object_id for g in groups], [1])
+                self.assertEqual([o.object_id for o in outputs], [120])
+                client._connect.assert_called_once()
+
+    def test_only_groups_still_load(self):
+        client = WS1000Client("test.invalid")
+        client._read_config_frames = Mock(
+            return_value=[config(1, 1), config(120, 9999)]
+        )
+        drives, groups, outputs = client.discover_topology()
+        self.assertEqual([g.object_id for g in groups], [1])
+        self.assertEqual(drives, [])
+        self.assertEqual(outputs, [])
+
+    def test_no_reply_propagates_connection_failure(self):
+        client = WS1000Client("test.invalid")
+        client._connect = MagicMock()
+        client._recv_frame = Mock(side_effect=TimeoutError())
+        with self.assertRaises(TimeoutError):
+            client.discover_topology()
+
     def test_controller_layout_without_legacy_signatures(self):
         client = WS1000Client("test.invalid")
         # Reproduce the measured device layout with anonymous names.
@@ -136,7 +177,7 @@ class TestAvailability(IsolatedAsyncioTestCase):
                 config(260, 3111),
             ]
         )
-        client._connect = Mock()
+        client._connect = MagicMock()
         client._recv_frame = Mock()
         client.read_weather = Mock(return_value={"temperature": 18})
         client.set_auto = Mock()
@@ -186,6 +227,16 @@ class TestAvailability(IsolatedAsyncioTestCase):
                 entity.available, entity not in rf and entity is not outputs[120]
             )
         self.assertIsNone(outputs[260].is_on)
+        self.client.short_up = Mock()
+        self.client.full_up = Mock()
+        with self.assertRaises(HomeAssistantError):
+            await outputs[120].async_turn_on()
+        with self.assertRaises(HomeAssistantError):
+            await next(
+                e for e in rf if isinstance(e, cover.WS1000Cover)
+            ).async_open_cover()
+        self.client.short_up.assert_not_called()
+        self.client.full_up.assert_not_called()
         coordinator.async_request_refresh = AsyncMock()
         await next(
             e for e in entities if isinstance(e, button.WS1000BuildingAutoButton)

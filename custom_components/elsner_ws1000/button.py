@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-
 from homeassistant.components.button import ButtonEntity
 
 from .entity import WS1000Entity
@@ -9,9 +7,11 @@ from .entity import WS1000Entity
 
 async def async_setup_entry(hass, entry, async_add_entities):
     data = entry.runtime_data
-    async_add_entities([
-        WS1000BuildingAutoButton(data.coordinator, entry),
-    ])
+    async_add_entities(
+        [
+            WS1000BuildingAutoButton(data.coordinator, entry),
+        ]
+    )
 
 
 class WS1000BuildingAutoButton(WS1000Entity, ButtonEntity):
@@ -33,7 +33,7 @@ class WS1000BuildingAutoButton(WS1000Entity, ButtonEntity):
         ]
 
         for object_id in manual_object_ids:
-            await asyncio.to_thread(self.coordinator.client.set_auto, object_id)
+            await self._async_send(self.coordinator.client.set_auto, object_id)
 
         if manual_object_ids:
             await self.coordinator.async_request_refresh()

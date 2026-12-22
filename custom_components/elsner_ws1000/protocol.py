@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import socket
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
 
@@ -15,6 +17,8 @@ from .const import (
     WS1000_PREFIX,
 )
 
+_LOGGER = logging.getLogger(__name__)
+CONFIG_FRAME_LIMIT = 500
 CONNECT_TIMEOUT = 5.0
 SOCKET_TIMEOUT = 2.0
 CONFIG_REPLY_HEADER = bytes.fromhex("05 02 01")
@@ -66,6 +70,8 @@ class WS1000Error(Exception):
 class WS1000Client:
     def __init__(self, host: str) -> None:
         self.host = host
+        # A successful send is not a hardware acknowledgement. Never queue commands.
+        self._last_direction: dict[int, str] = {}
 
     def _recv_exact(self, sock: socket.socket, count: int) -> bytes:
         data = b""
@@ -81,28 +87,21 @@ class WS1000Client:
         length = int.from_bytes(header, "big")
         return header + self._recv_exact(sock, length)
 
-    def _connect(self) -> socket.socket:
-        sock = socket.create_connection((self.host, PORT), timeout=CONNECT_TIMEOUT)
-        sock.settimeout(SOCKET_TIMEOUT)
-        self._recv_frame(sock)
-        sock.sendall(INIT_REPLY)
-        self._recv_frame(sock)
-        sock.sendall(REQUEST_2)
-        self._recv_frame(sock)
-        return sock
-
-    @staticmethod
-    def _close(sock: socket.socket | None) -> None:
-        if sock is None:
-            return
-        try:
-            sock.shutdown(socket.SHUT_RDWR)
-        except Exception:
-            pass
-        try:
-            sock.close()
-        except Exception:
-            pass
+    @contextmanager
+    def _connect(self) -> Iterator[socket.socket]:
+        """Own the socket through the handshake and the complete request."""
+        with socket.create_connection((self.host, PORT), timeout=CONNECT_TIMEOUT) as sock:
+            try:
+                sock.settimeout(SOCKET_TIMEOUT)
+                self._recv_frame(sock)
+                sock.sendall(INIT_REPLY)
+                self._recv_frame(sock)
+                sock.sendall(REQUEST_2)
+                self._recv_frame(sock)
+                yield sock
+            finally:
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
 
     @staticmethod
     def _outer(inner: bytes) -> bytes:
@@ -110,27 +109,29 @@ class WS1000Client:
         return len(payload).to_bytes(2, "big") + payload
 
     def test_connection(self) -> None:
-        sock = None
-        try:
-            sock = self._connect()
-        finally:
-            self._close(sock)
+        with self._connect():
+            return
 
     def _read_config_frames(self) -> list[bytes]:
-        """Read the complete WS1000 configuration frame stream."""
-        sock = None
+        """Keep complete replies on early disconnect and flag possible omissions."""
         frames: list[bytes] = []
-        try:
-            sock = self._connect()
+        with self._connect() as sock:
             sock.sendall(CONFIG_REQUEST)
-            for _ in range(500):
+            for _ in range(CONFIG_FRAME_LIMIT):
                 try:
                     frame = self._recv_frame(sock)
-                except (socket.timeout, WS1000Error):
+                except (OSError, WS1000Error) as exc:
+                    if not frames:
+                        raise
+                    _LOGGER.warning(
+                        "WS1000 discovery ended after %d replies (%s). "
+                        "The device list may be incomplete. Reload the integration "
+                        "when the connection is stable to rediscover missing devices",
+                        len(frames),
+                        type(exc).__name__,
+                    )
                     break
                 frames.append(frame)
-        finally:
-            self._close(sock)
         return frames
 
     @staticmethod
@@ -150,7 +151,7 @@ class WS1000Client:
         groups: dict[int, WS1000Group] = {}
 
         for frame in frames:
-            if len(frame) < 570:
+            if frame[21:24] != CONFIG_REPLY_HEADER:
                 continue
 
             oid = int.from_bytes(frame[19:21], "big")
@@ -161,7 +162,7 @@ class WS1000Client:
             if 0 <= oid < 20:
                 groups[oid] = WS1000Group(oid, name)
                 continue
-            if 70 <= oid <= 76 or frame[21:24] != CONFIG_REPLY_HEADER:
+            if 70 <= oid <= 76:
                 continue
 
             subtype = int.from_bytes(frame[45:49], "big")
@@ -169,8 +170,8 @@ class WS1000Client:
             if factory is not None:
                 actuators[oid] = factory(oid, name)
 
-        if not actuators:
-            raise WS1000Error("No supported actuators found in WS1000 configuration")
+        if not actuators and not groups:
+            raise WS1000Error("No supported actuators or groups found in WS1000 configuration")
 
         ordered = [actuators[slot] for slot in sorted(actuators)]
         return (
@@ -197,9 +198,7 @@ class WS1000Client:
     def _read_status_frame(
         self, object_id: int, minimum_length: int, *, wireless: bool
     ) -> bytes:
-        sock = None
-        try:
-            sock = self._connect()
+        with self._connect() as sock:
             sock.sendall(self._status_request(object_id))
             for _ in range(8):
                 frame = self._recv_frame(sock)
@@ -212,8 +211,6 @@ class WS1000Client:
                     if wireless and frame[80] == 0xFF:
                         raise WS1000Error(f"Radio timeout for object {object_id}")
                     return frame
-        finally:
-            self._close(sock)
         raise WS1000Error(f"No status response for object {object_id}")
 
     def read_output_state(self, object_id: int, *, wireless: bool = False) -> bool | None:
@@ -232,8 +229,6 @@ class WS1000Client:
             "tilt": self._pos(frame[82]),
             "target_position": self._pos(frame[108]),
             "target_tilt": self._pos(frame[109]),
-            "moving": frame[81] == 0xFE,
-            "raw_status": frame[107],
 
             # GUI_DF state values confirmed by Elsner:
             #   0 = DISABLED
@@ -245,9 +240,6 @@ class WS1000Client:
             "rain_alarm": frame[26] == 3,
             "wind_alarm": frame[27] == 3,
             "frost_alarm": frame[28] == 3,
-            "rain_alarm_raw": frame[26],
-            "wind_alarm_raw": frame[27],
-            "frost_alarm_raw": frame[28],
             "gui_df": {
                 "automatic_mode": frame[25],
                 "rain_alarm": frame[26],
@@ -300,14 +292,11 @@ class WS1000Client:
         return (frame[pos] << 16) | (frame[pos+1] << 8) | frame[pos+2]
 
     def read_weather(self) -> dict:
-        sock = None
-        try:
-            sock = self._connect()
+        with self._connect() as sock:
             sock.sendall(WEATHER_REQUEST)
             for _ in range(8):
                 frame = self._recv_frame(sock)
                 if len(frame) >= 202 and frame[21:24] == bytes.fromhex("09 01 16"):
-                    flags = self._u16le(frame, 200)
                     return {
                         "inside_temperature": int.from_bytes(frame[28:30], "big", signed=True) / 10.0,
                         "inside_humidity": self._u16le(frame, 32) / 10.0,
@@ -316,10 +305,7 @@ class WS1000Client:
                         "wind_speed_ms": frame[163] / 10.0,
                         "wind_speed_kmh": (frame[163] / 10.0) * 3.6,
                         "rain": bool(frame[146]),
-                        "flags": flags,
                     }
-        finally:
-            self._close(sock)
         raise WS1000Error("No weather response")
 
     def _drive_frame(self, object_id: int, command: str) -> bytes:
@@ -330,15 +316,11 @@ class WS1000Client:
         return self._outer(inner)
 
     def _sequence(self, object_id: int, commands: list[str], delays: list[float]) -> None:
-        sock = None
-        try:
-            sock = self._connect()
+        with self._connect() as sock:
             for index, command in enumerate(commands):
                 sock.sendall(self._drive_frame(object_id, command))
                 if index < len(delays):
                     time.sleep(delays[index])
-        finally:
-            self._close(sock)
 
     def _position_frame(self, object_id: int, position: int, tilt: int = 0) -> bytes:
         """Direct WS1000 position command.
@@ -365,102 +347,53 @@ class WS1000Client:
         ])
         return self._outer(inner)
 
-    def set_position(self, object_id: int, position: int, tilt: int = 0) -> None:
-        """Set travel and slat position with the confirmed B command."""
-        sock = None
-        try:
-            sock = self._connect()
+    def set_position(
+        self, object_id: int, position: int, tilt: int = 0, actual: int | None = None
+    ) -> None:
+        """Send the combined position command and remember known travel direction."""
+        with self._connect() as sock:
             sock.sendall(self._position_frame(object_id, position, tilt))
             time.sleep(0.2)
-        finally:
-            self._close(sock)
+        if actual is None or actual == position:
+            self._last_direction.pop(object_id, None)
+        else:
+            self._last_direction[object_id] = "down" if position > actual else "up"
 
-    def stop(self, object_id: int) -> None:
-        """Direction-aware STOP using target versus actual position.
-
-        Correct mapping:
-          status["position"]        = frame[81]  = SFB actual position
-          status["target_position"] = frame[108] = SH target position
-
-        Therefore:
-          SH target > SFB actual -> moving DOWN -> short UP stops
-          SH target < SFB actual -> moving UP   -> short DOWN stops
-        """
-        try:
-            status = self.read_status(object_id)
-
-            actual = status.get("position")
-            target = status.get("target_position")
-
+    def stop(self, device: WS1000Drive | WS1000Group) -> None:
+        """Use live travel direction or the last completed command for this slot."""
+        slot = device.object_id
+        direction = self._last_direction.get(slot)
+        if isinstance(device, WS1000Drive):
+            # A radio or connection error must reach HA without a second attempt.
+            status = self.read_status(slot, wireless=device.wireless)
+            actual, target = status["position"], status["target_position"]
             if actual is not None and target is not None:
-                if target > actual:
-                    self._sequence(object_id, ["U", "u"], [0.05])
+                if target == actual:
+                    self._last_direction.pop(slot, None)
                     return
+                direction = "down" if target > actual else "up"
 
-                if target < actual:
-                    self._sequence(object_id, ["D", "d"], [0.05])
-                    return
-        except Exception:
-            pass
+        if direction is None:
+            raise WS1000Error(f"Cannot determine travel direction for slot {slot}")
 
-        # Keep the already proven fallback if direction cannot be determined.
-        self._sequence(
-            object_id,
-            ["U", "u", "D", "d"],
-            [0.10, 0.05, 0.10],
-        )
-
-    def _short_up(self, object_id: int) -> None:
-        self._sequence(object_id, ["U", "u"], [0.20])
-
-    def _short_down(self, object_id: int) -> None:
-        self._sequence(object_id, ["D", "d"], [0.20])
-
-    def _full_up(self, object_id: int) -> None:
-        self._sequence(object_id, ["U", "P", "p"], [0.25, 1.0])
-
-    def _full_down(self, object_id: int) -> None:
-        self._sequence(object_id, ["D", "N", "n"], [0.25, 1.0])
+        # Drive and group stop pulses have different verified durations.
+        delay = 0.05 if isinstance(device, WS1000Drive) else 0.20
+        self._sequence(slot, ["U", "u"] if direction == "down" else ["D", "d"], [delay])
+        self._last_direction.pop(slot, None)
 
     def short_up(self, object_id: int) -> None:
-        """Short UP impulse for a physical actuator."""
-        self._short_up(object_id)
+        self._sequence(object_id, ["U", "u"], [0.20])
 
     def short_down(self, object_id: int) -> None:
-        """Short DOWN impulse for a physical actuator."""
-        self._short_down(object_id)
+        self._sequence(object_id, ["D", "d"], [0.20])
 
     def full_up(self, object_id: int) -> None:
-        """Full UP/retract for a physical actuator."""
-        self._full_up(object_id)
+        self._sequence(object_id, ["U", "P", "p"], [0.25, 1.0])
+        self._last_direction[object_id] = "up"
 
     def full_down(self, object_id: int) -> None:
-        """Full DOWN/extend for a physical actuator."""
-        self._full_down(object_id)
-
-    def group_short_up(self, group_id: int) -> None:
-        """Short UP impulse for a WS1000 group."""
-        self._short_up(group_id)
-
-    def group_short_down(self, group_id: int) -> None:
-        """Short DOWN impulse for a WS1000 group."""
-        self._short_down(group_id)
-
-    def group_full_up(self, group_id: int) -> None:
-        """Full UP/retract for a WS1000 group."""
-        self._full_up(group_id)
-
-    def group_full_down(self, group_id: int) -> None:
-        """Full DOWN/extend for a WS1000 group."""
-        self._full_down(group_id)
-
-    def group_stop_unknown_direction(self, group_id: int) -> None:
-        """Fallback STOP when HA did not initiate the current group movement."""
-        self._sequence(
-            group_id,
-            ["U", "u", "D", "d"],
-            [0.10, 0.05, 0.10],
-        )
+        self._sequence(object_id, ["D", "N", "n"], [0.25, 1.0])
+        self._last_direction[object_id] = "down"
 
     def _mode_frame(
         self,
@@ -502,9 +435,7 @@ class WS1000Client:
         lock_code: int = 0,
         actuator_lock_code: int = 0,
     ) -> None:
-        sock = None
-        try:
-            sock = self._connect()
+        with self._connect() as sock:
             sock.sendall(
                 self._mode_frame(
                     object_id,
@@ -514,8 +445,6 @@ class WS1000Client:
                 )
             )
             time.sleep(0.2)
-        finally:
-            self._close(sock)
 
     def set_manual(self, object_id: int) -> None:
         self._send_mode(object_id, mode_code=0x02)
