@@ -1,8 +1,9 @@
 # Elsner WS1000 protocol notes
 
-This file records experimentally verified behavior and manufacturer guidance
-for planned extensions. The extension notes identify the checks still needed
-before enabling new devices.
+This project reference summarizes technical information supplied by Elsner
+Elektronik support and development, including the IG parameter reply layout,
+device subtypes and status fields. The implementation and verification notes
+identify decisions made in this integration and tests still pending.
 
 ## Object ranges
 
@@ -90,9 +91,12 @@ Flag actions:
 - `4` reset all slots
 
 The current integration exposes the confirmed per-actuator controls required by
-Home Assistant and leaves unrelated flags untouched.
+Home Assistant and leaves unrelated flags untouched. Elsner also identifies
+data type 24 (`DT_AUTOMATIC_FLAG_OF_ALL_SLOTS`). The building automatic mode
+button uses individual commands for reachable manual drives. It does not
+send an all-slot command.
 
-## Manufacturer guidance for issues #2 and #3
+## Manufacturer guidance for heating, cooling and RF-MSG
 
 Sources are the technical replies from Elsner support and development
 and the status structure supplied in that correspondence.
@@ -133,22 +137,42 @@ Discovery runs again on reload. Registry cleanup runs only after discovery
 and the first successful refresh. It selects records for this config entry
 and retains conversion of older identifier formats.
 
-Elsner development supplied the layout of the IG parameter reply in a
-follow-up. The offsets below are zero-based and include the two-byte TCP
-frame length prefix.
+### IG parameter reply layout
 
-| Bytes in frame | Bytes in IG parameter set | Field |
-| --- | --- | --- |
-| 19–20 | — | Slot number |
-| 21–23 | — | Message type 5 (`MT_PARAM_GET_ACK`), version 2, data type 1 (`DT_IG_PARAMATER`) |
-| 24 | 0 | Slot version and start of the IG parameter set |
-| 41–44 | 17–20 | `Slot_Super_Typ` |
-| 45–48 | 21–24 | `Slot_Sub_Typ`, four bytes, big-endian |
+Elsner development provided the following field layout through the end of
+the slot subtype. Both offset columns are zero-based and ranges are inclusive.
+Frame offsets include the two-byte length prefix. The IG parameter set
+starts at frame offset 24. A dash denotes a field outside the IG set.
 
-For a complete reply of at least 49 bytes with header
+| Frame bytes | IG bytes | Length in bytes | Field |
+| --- | --- | ---: | --- |
+| 0–1 | — | 2 | Packet length |
+| 2 | — | 1 | Protocol |
+| 3 | — | 1 | Source module ID |
+| 4–9 | — | 6 | Source MAC address |
+| 10 | — | 1 | Destination module ID |
+| 11–16 | — | 6 | Destination MAC address |
+| 17–18 | — | 2 | Inner length |
+| 19–20 | — | 2 | Slot number |
+| 21 | — | 1 | Message type 5 (`MT_PARAM_GET_ACK`) |
+| 22 | — | 1 | Version 2 |
+| 23 | — | 1 | Data type 1 (`DT_IG_PARAMATER`) |
+| 24 | 0 | 1 | `slot_version`, start of the IG parameter set |
+| 25–27 | 1–3 | 3 | `productversion` |
+| 28–31 | 4–7 | 4 | `Node_Adress_original` |
+| 32–35 | 8–11 | 4 | `Node_Adress_modified` |
+| 36 | 12 | 1 | `sub_channel_index` |
+| 37–40 | 13–16 | 4 | `Produkt_typ` |
+| 41–44 | 17–20 | 4 | `Slot_Super_Typ` |
+| **45–48** | **21–24** | **4** | **`Slot_Sub_Typ` (big-endian)** |
+
+The first 49 bytes suffice to read the subtype. For a reply with header
 `frame[21:24] == bytes.fromhex("05 02 01")`, decode the subtype with
 `int.from_bytes(frame[45:49], "big")`. For example, `00 00 0C 83`
-decodes to 3203 (RF-MSG window). The extension uses this field to identify
+decodes to 3203 (RF-MSG window). The controller also sends fields beyond
+this table. For discovery, the integration reads a null-terminated UTF-8
+name starting at frame offset 569 and skips empty names. This name offset
+comes from the existing implementation. The integration uses the subtype to identify
 the supported subtypes and matches replies against the full two-byte slot ID.
 The slot mapping sets the drive kind and radio flag once. Home Assistant
 uses the corresponding cover class directly. A single polling loop reads
@@ -176,6 +200,14 @@ matched, as did all four groups. All seven drives returned status and the
 weather query returned eight fields. The probe sent no control commands.
 This controller has no supported heating or cooling outputs or RF-MSG drives.
 
+The [optimized test build](https://github.com/danielwatter/elsner-ws1000-home-assistant/commit/49629a9ec2d87e9327a906a5615e6ec59cc41ed2)
+was also checked directly against this controller. Its protocol code was
+loaded in memory from the verified ZIP. Discovery matched the installed
+integration for all seven drives and four groups. Two read cycles each
+returned seven drive states and seven weather fields. The optimized reader
+omits the unused raw weather flags from its result. No hardware commands
+were issued during these checks.
+
 An isolated Home Assistant Core test recreated this layout with synthetic
 replies. For the stable version, the first test build and subtype-only
 discovery, all 320 entity unique IDs, entity IDs, device associations and
@@ -202,15 +234,18 @@ and device associations. Commands in these tests were mocked.
   for unknown and other values for on. For staged heating it represents the
   stage in percent. Decode binary state from the raw field because the existing
   drive parser applies movement and position semantics to it.
-- Elsner specifies `U` then `u` for on or a higher stage and `D` then
-  `d` for off or a lower stage. These are the existing short-command
+- Elsner specifies `U` (`0x55`) then release `u` (`0x75`) for on or a
+  higher stage and `D` (`0x44`) then release `d` (`0x64`) for off or a
+  lower stage. These are the existing short-command
   sequences. Automatic mode and locks use the shared automatic and GUI flags.
 - The associated room-sensor slot reports the measured temperature through
   `GUI_Temp_In_Dezi_Degreee_With_Offset` in tenths of a degree Celsius.
   `0x7FFF` means unknown. The supplied status structure places this field
   at zero-based offsets 93–94 given the known position offset of 81. This
   matches the earlier WGTH measurement on the development controller.
-  The output itself has no temperature or HVAC mode.
+  In automatic mode the controller switches the output based on the
+  assigned indoor temperature sensor. The output itself has no measured
+  temperature, setpoint or HVAC mode.
   Heating and cooling thresholds for day and night belong to the controller's
   automatic configuration. Elsner advises against changing them externally.
   Subtype 4400 refers to a KNX temperature extension outside this WS1000 scope.
@@ -228,7 +263,8 @@ and device associations. Commands in these tests were mocked.
 | Blind | 2012 | 3207 |
 | Roller shutter | 2013 | 3206 |
 
-Subtype 3201 or 3221 denotes an RF-MSG or N-MSG without a configured drive.
+Subtype 3201 denotes an unconfigured RF-MSG and 3221 an unconfigured N-MSG.
+Wireless actuators have no dedicated slot number range.
 Elsner specifies the same status and control for the listed wired and wireless
 drives, including position, tilt where applicable, the `B` position command,
 up/down, stop, automatic mode, locks and weather alarms. The existing cover
@@ -244,7 +280,9 @@ The integration treats the explicit timeout value as a failed read for RF
 devices only. The value `0` alone does not establish a timeout. Verification
 on connected and unreachable RF hardware is still pending. The integration exposes
 `GUI_DF_Sensor_Error` at offset 50 as a per-drive status. Its values are
-`0` hidden, `1` visible/inactive, `2` active and `3` alarm.
+`0` hidden, `1` visible/inactive, `2` active and `3` alarm. Elsner suggests
+this flag as a possible problem sensor. The current entity preserves the
+four states independently of the radio connection status.
 
 ### Availability during polling
 

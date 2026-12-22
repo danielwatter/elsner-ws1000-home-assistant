@@ -14,6 +14,14 @@ Local Home Assistant integration for the **Elsner WS1000** building controller.
 
 The integration communicates directly with the WS1000 over the local network using TCP port **4242**. No cloud service is required. Actuator names and supported physical drives are discovered dynamically from the controller; no actuator names are hard-coded.
 
+## Technical documentation
+
+The [WS1000 protocol reference](PROTOCOL.md) combines technical guidance from
+Elsner Elektronik with the results of our hardware and Home Assistant tests.
+It covers the [IG parameter reply layout](PROTOCOL.md#ig-parameter-reply-layout),
+device subtype mapping, radio status, heating and cooling switches, and the
+limits of the controller interface.
+
 ## Features
 
 ### Actuators
