@@ -1,27 +1,26 @@
 from __future__ import annotations
-import asyncio
 
-from homeassistant.components.cover import CoverEntity, CoverEntityFeature, CoverDeviceClass
+from homeassistant.components.cover import (
+    CoverDeviceClass,
+    CoverEntity,
+    CoverEntityFeature,
+)
 
-from .entity import WS1000Entity, drive_device_info, group_device_info
+from .entity import WS1000DriveEntity, WS1000Entity, group_device_info
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
     data = entry.runtime_data
 
-    entities = [
-        WS1000Cover(data.coordinator, entry, drive)
-        for drive in data.drives
-    ]
+    entities = [WS1000Cover(data.coordinator, entry, drive) for drive in data.drives]
     entities.extend(
-        WS1000GroupCover(data.coordinator, entry, group)
-        for group in data.groups
+        WS1000GroupCover(data.coordinator, entry, group) for group in data.groups
     )
 
     async_add_entities(entities)
 
 
-class WS1000Cover(WS1000Entity, CoverEntity):
+class WS1000Cover(WS1000DriveEntity, CoverEntity):
     """WS1000 actuator control.
 
     Deliberately stateless for command availability:
@@ -33,24 +32,13 @@ class WS1000Cover(WS1000Entity, CoverEntity):
     """
 
     _attr_supported_features = (
-        CoverEntityFeature.OPEN
-        | CoverEntityFeature.STOP
-        | CoverEntityFeature.CLOSE
+        CoverEntityFeature.OPEN | CoverEntityFeature.STOP | CoverEntityFeature.CLOSE
     )
 
     def __init__(self, coordinator, entry, drive):
-        super().__init__(coordinator, entry, f"cover_{drive.object_id}")
-        self.drive = drive
+        super().__init__(coordinator, entry, drive, f"cover_{drive.object_id}")
         self._attr_name = None
-        self._attr_device_class = (
-            CoverDeviceClass.AWNING if drive.kind == "awning"
-            else CoverDeviceClass.BLIND if drive.kind == "blind"
-            else CoverDeviceClass.WINDOW
-        )
-
-    @property
-    def device_info(self):
-        return drive_device_info(self.coordinator.hass, self._entry, self.drive)
+        self._attr_device_class = CoverDeviceClass(drive.kind)
 
     @property
     def current_cover_position(self):
@@ -67,11 +55,7 @@ class WS1000Cover(WS1000Entity, CoverEntity):
         Therefore the percentage is inverted for the cover entity only.
         The dedicated WS1000 sensors/sliders keep their native Elsner values.
         """
-        status = (
-            self.coordinator.data["drives"]
-            .get(self.drive.object_id, {})
-        )
-        position = status.get("position")
+        position = self.drive_status.get("position")
         if position is None:
             return None
 
@@ -96,25 +80,22 @@ class WS1000Cover(WS1000Entity, CoverEntity):
         return True
 
     async def async_open_cover(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.full_up,
             self.drive.object_id,
         )
-        await self.coordinator.async_request_refresh()
 
     async def async_stop_cover(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.stop,
-            self.drive.object_id,
+            self.drive,
         )
-        await self.coordinator.async_request_refresh()
 
     async def async_close_cover(self, **kwargs):
-        await asyncio.to_thread(
+        await self._async_command(
             self.coordinator.client.full_down,
             self.drive.object_id,
         )
-        await self.coordinator.async_request_refresh()
 
 
 class WS1000GroupCover(WS1000Entity, CoverEntity):
@@ -127,9 +108,7 @@ class WS1000GroupCover(WS1000Entity, CoverEntity):
     """
 
     _attr_supported_features = (
-        CoverEntityFeature.OPEN
-        | CoverEntityFeature.STOP
-        | CoverEntityFeature.CLOSE
+        CoverEntityFeature.OPEN | CoverEntityFeature.STOP | CoverEntityFeature.CLOSE
     )
     _attr_device_class = CoverDeviceClass.SHUTTER
 
@@ -145,12 +124,10 @@ class WS1000GroupCover(WS1000Entity, CoverEntity):
         self.ws1000_group = group
         self._attr_has_entity_name = False
         self._attr_name = group.name
-        self._last_direction: str | None = None
 
     @property
     def device_info(self):
         return group_device_info(
-            self.coordinator.hass,
             self._entry,
             self.ws1000_group,
         )
@@ -165,37 +142,14 @@ class WS1000GroupCover(WS1000Entity, CoverEntity):
         return True
 
     async def async_open_cover(self, **kwargs):
-        self._last_direction = "up"
-        await asyncio.to_thread(
-            self.coordinator.client.group_full_up,
-            self.ws1000_group.object_id,
+        await self._async_send(
+            self.coordinator.client.full_up, self.ws1000_group.object_id
         )
 
     async def async_close_cover(self, **kwargs):
-        self._last_direction = "down"
-        await asyncio.to_thread(
-            self.coordinator.client.group_full_down,
-            self.ws1000_group.object_id,
+        await self._async_send(
+            self.coordinator.client.full_down, self.ws1000_group.object_id
         )
 
     async def async_stop_cover(self, **kwargs):
-        if self._last_direction == "down":
-            await asyncio.to_thread(
-                self.coordinator.client.group_short_up,
-                self.ws1000_group.object_id,
-            )
-        elif self._last_direction == "up":
-            await asyncio.to_thread(
-                self.coordinator.client.group_short_down,
-                self.ws1000_group.object_id,
-            )
-        else:
-            # If the drive was started outside HA, the direction is unknown.
-            # Keep the proven pragmatic fallback rather than exposing an
-            # unavailable STOP control.
-            await asyncio.to_thread(
-                self.coordinator.client.group_stop_unknown_direction,
-                self.ws1000_group.object_id,
-            )
-
-        self._last_direction = None
+        await self._async_send(self.coordinator.client.stop, self.ws1000_group)

@@ -4,12 +4,38 @@ Local Home Assistant integration for the **Elsner WS1000** building controller.
 
 The integration communicates directly with the WS1000 over the local network using TCP port **4242**. No cloud service is required. Actuator names and supported physical drives are discovered dynamically from the controller; no actuator names are hard-coded.
 
+## Upgrading to 1.5.0
+
+Version 1.5.0 adds RF-MSG drives and individual on/off switches for heating
+and cooling outputs. Back up Home Assistant before updating. If you installed
+a test ZIP, replace it with the official release. Restart Home Assistant
+and compare the device list and states with the Elsner app before enabling
+automations that could operate new devices.
+
+- **Compatibility** — Discovery now relies on Elsner's documented slot
+  subtypes. Previously inferred devices with unknown subtypes or incompatible
+  replies may become unavailable. See [device discovery](PROTOCOL.md#discovering-devices-by-slot-subtype)
+  and the updated [Stop behavior](#stop-behavior).
+- **Hardware verification** — Read-only checks confirmed seven wired drives
+  and four groups. An RF-MSG window worked in the first test build, before
+  the latest discovery and Stop changes. These changes still need confirmation
+  on RF hardware. Heating and cooling switches have only been tested with
+  simulated replies. See [hardware checks and rollback](HARDWARE_TEST.md).
+
+## Technical documentation
+
+The [WS1000 protocol reference](PROTOCOL.md) combines technical guidance from
+Elsner Elektronik with the results of our hardware and Home Assistant tests.
+It covers the [IG parameter reply layout](PROTOCOL.md#ig-parameter-reply-layout),
+device subtype mapping, radio status, heating and cooling switches, and the
+limits of the controller interface.
+
 ## Features
 
-### Actuators
+### Wired and RF-MSG drives
 - Automatic discovery of physical WS1000 actuators
 - Separate Home Assistant child device for every physical actuator
-- Native Cover control for windows, awnings and blinds
+- Native Cover control for windows, awnings, blinds and roller shutters
 - Open / close / stop
 - Current travel position
 - Writable travel position from 0–100 %
@@ -21,10 +47,17 @@ The integration communicates directly with the WS1000 over the local network usi
 - Per-actuator rain, wind and frost alarm states
 - Additional decoded WS1000 GUI_DF status information
 
+### Heating and cooling
+
+Each supported wired output or wireless relay appears as a separate switch.
+Home Assistant reads the state back from the controller after switching.
+The WS1000 manages temperature thresholds and automatic operation. This
+integration does not expose a climate entity, setpoints or staged heating.
+See [supported output types](PROTOCOL.md#heating-and-cooling-outputs-issue-2).
+
 ### Building automation
 - **Building automatic mode** button on the WS1000 controller device
-- The button is available when at least one actuator is in Manual mode
-- Pressing it returns all currently manual actuators to Automatic mode
+- Pressing it returns reachable drives reporting Manual mode to Automatic mode
 - Uses the confirmed per-actuator automatic-mode command; no undocumented broadcast command is used
 
 ### Weather
@@ -89,12 +122,18 @@ Home Assistant creates:
 
 - one controller device **Elsner WS1000** for weather data and controller functions
 - one translated groups parent device for WS1000 user groups
-- one child device for every discovered physical actuator
+- one child device for each discovered drive or binary output
 - one child device for every exposed WS1000 user group
 
 The actuator and group device names are read directly from the WS1000 configuration. Their identity is based on the WS1000 object ID and therefore does not depend on the configured display name.
 
 Only the confirmed WS1000 user-group range 0–19 is exposed. Internal system/alarm objects are not exposed as group covers.
+
+If discovery is interrupted, the integration logs a warning and loads the
+devices it could identify. Existing entities for missing devices remain
+unavailable. Reload the integration once the connection is stable to
+rediscover them. A temporary status failure for an already discovered
+wireless drive or binary output clears on the next valid poll.
 
 ## Position semantics
 
@@ -103,7 +142,9 @@ The native WS1000 position scale is:
 - `0 %` = fully up / retracted
 - `100 %` = fully down / extended
 
-Home Assistant Cover position uses the opposite convention. The integration therefore inverts the value only for the native HA Cover state. Dedicated WS1000 position sensors and sliders retain the original Elsner 0–100 % semantics.
+For blinds, shutters and awnings, Home Assistant cover position uses the
+opposite convention. Windows use the controller value directly, with 0 %
+closed and 100 % open. Position sensors and sliders keep the Elsner values.
 
 For blinds, direct travel-position commands use the WS1000 combined position/slat telegram:
 
@@ -115,7 +156,14 @@ Windows and awnings are unaffected by this blind-specific behavior.
 
 ## Stop behavior
 
-Home Assistant's native Cover STOP command uses the experimentally validated WS1000 stop sequence. Full UP and DOWN commands remain independent.
+Stop uses the drive's reported direction when available. With a valid reply
+but missing position data, it uses the last direction sent by Home Assistant.
+Groups rely entirely on that last direction. Movement from the Elsner app
+can make the remembered direction stale. A reload clears it.
+
+If no direction is known or the connection fails, Home Assistant reports an
+error. No second command is sent automatically. Check the actual movement at
+the controller, as a failed stop can leave the drive moving.
 
 ## Alarm and GUI_DF states
 
@@ -151,6 +199,14 @@ Developed and tested as a Home Assistant custom integration against a real Elsne
 The integration uses Home Assistant's current device-registry API, including native child devices and translated entity/device metadata.
 
 ## Version history
+### 1.5.0 – RF-MSG drives and heating and cooling switches
+
+- Added RF-MSG covers and separate on/off switches for supported heating and cooling outputs.
+- Replaced inferred actuator types with Elsner's documented slot subtypes.
+- Kept recognized devices usable after interrupted discovery and isolated RF drive and binary output polling failures.
+- Updated Stop to use the last successfully sent direction when needed and avoid a second command sequence after a send failure.
+- Documented the [Elsner packet layout](PROTOCOL.md#ig-parameter-reply-layout), hardware checks and remaining verification gaps.
+
 ### 1.4.2 – Branding cleanup
 
 - Removed redundant icon and logo files from the integration root directory
