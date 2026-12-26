@@ -43,7 +43,7 @@ decisions describe the integration's behavior.
 
 ## Direct actuator positioning
 
-Physical actuators support the direct position command:
+Physical drives support the direct position command:
 
 `0B <obj_hi> <obj_lo> 06 01 14 42 <position> <tilt> 00 00 63`
 
@@ -209,7 +209,7 @@ omits the unused raw weather flags from its result. No hardware commands
 were issued during these checks.
 
 An isolated Home Assistant Core test recreated this layout with synthetic
-replies. For the stable version, the first test build and subtype-only
+replies. For version 1.4.2, the first test build and subtype-only
 discovery, all 320 entity unique IDs, entity IDs, device associations and
 simulated states matched. A second synthetic layout covering all supported
 subtypes matched the first test build across 541 entities.
@@ -267,8 +267,8 @@ Subtype 3201 denotes an unconfigured RF-MSG and 3221 an unconfigured N-MSG.
 Wireless actuators have no dedicated slot number range.
 Elsner specifies the same status and control for the listed wired and wireless
 drives, including position, tilt where applicable, the `B` position command,
-up/down, stop, automatic mode, locks and weather alarms. The existing cover
-implementation can be evaluated against the RF-MSG device using these mappings.
+up/down, stop, automatic mode, locks and weather alarms. The integration
+uses the same cover implementation for wired and RF-MSG drives.
 Only the explicitly mapped subtype pairs above have a confirmed meaning here.
 
 Elsner identifies `RX_Timeout_Connection_Status` as a signed byte.
@@ -299,14 +299,21 @@ four states independently of the radio connection status.
   Reads are sequential, so an unresponsive device can still delay the update
   until the existing socket timeout expires.
 
-### Hardware verification before release
+### Hardware verification status for 1.5.0
+
+The integration code in 1.5.0 matches the optimized test build. The release
+updates the manifest version and documentation. The checks below remain open
+on installations with the corresponding devices. See the [hardware guide](HARDWARE_TEST.md)
+for steps to verify the mapping and report problems.
 
 - [The RF-MSG window was reported working in the first test build](https://github.com/danielwatter/elsner-ws1000-home-assistant/issues/3#issuecomment-7924228616).
   That report predates removal of the legacy discovery path.
-- For Thomas, identify the heating and cooling slot subtypes. Compare the raw
+- [Heating and cooling](https://github.com/danielwatter/elsner-ws1000-home-assistant/issues/2)
+  have only been tested with simulated replies. Identify the slot subtypes and compare the raw
   state with the controller in off and on for each output, including a change
   initiated in the Elsner app. Verify command and state feedback separately.
-- For Markus, identify the RF-MSG window subtype and compare status with the
+- For [RF-MSG](https://github.com/danielwatter/elsner-ws1000-home-assistant/issues/3),
+  identify the window subtype and compare status with the
   controller while closed, open and partly open. Verify movement, stop and
   the RF availability states separately.
 - With one device unreachable, check that unrelated devices keep updating.
